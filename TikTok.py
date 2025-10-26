@@ -1,3 +1,13 @@
+#!/usr/bin/env python3
+"""
+TikTok User Info Scraper
+Enhanced version with API fallback and advanced social links extraction
+
+Author: Magno Dev
+Version: 2.0.0
+License: MIT
+"""
+
 import requests
 import re
 import argparse

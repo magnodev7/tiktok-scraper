@@ -4,6 +4,83 @@ import argparse
 import urllib.parse
 from bs4 import BeautifulSoup
 
+API_USER_DETAIL_URL = "https://www.tiktok.com/api/user/detail/"
+
+
+def fetch_user_info_via_api(identifier, headers):
+    """
+    Fallback helper that hits TikTok's user detail API when HTML no longer embeds userInfo JSON.
+    """
+    if not identifier:
+        return None, []
+
+    if identifier.startswith('@'):
+        identifier = identifier[1:]
+
+    params = {
+        "uniqueId": identifier,
+        # Static device_id is enough for public data; prevents TikTok from rejecting the call.
+        "device_id": "1234567890",
+    }
+
+    try:
+        response = requests.get(API_USER_DETAIL_URL, headers=headers, params=params, timeout=10)
+        if response.status_code != 200:
+            return None, []
+
+        data = response.json()
+        user_info = data.get("userInfo") or {}
+        user = user_info.get("user") or {}
+        stats = user_info.get("stats") or {}
+
+        if not user:
+            return None, []
+
+        fallback = lambda key: f"No {key} found"
+        info_from_api = {
+            "user_id": user.get("id", fallback("user_id")),
+            "unique_id": user.get("uniqueId", fallback("unique_id")),
+            "nickname": user.get("nickname", fallback("nickname")),
+            "verified": user.get("verified", fallback("verified")),
+            "privateAccount": user.get("privateAccount", fallback("privateAccount")),
+            "region": user.get("region", fallback("region")),
+            "followers": stats.get("followerCount", fallback("followers")),
+            "following": stats.get("followingCount", fallback("following")),
+            "likes": stats.get("heartCount", fallback("likes")),
+            "videos": stats.get("videoCount", fallback("videos")),
+            "friendCount": stats.get("friendCount", fallback("friendCount")),
+            "heart": stats.get("heart", fallback("heart")),
+            "diggCount": stats.get("diggCount", fallback("diggCount")),
+            "secUid": user.get("secUid", fallback("secUid")),
+            "commentSetting": user.get("commentSetting", fallback("commentSetting")),
+            "signature": user.get("signature", fallback("signature")),
+            "profile_pic": user.get("avatarLarger", fallback("profile_pic")),
+        }
+
+        # Normalize numeric values to keep print output consistent.
+        for numeric_key in ("followers", "following", "likes", "videos", "friendCount", "heart", "diggCount", "commentSetting"):
+            value = info_from_api.get(numeric_key)
+            if isinstance(value, int):
+                info_from_api[numeric_key] = str(value)
+
+        for boolean_key in ("verified", "privateAccount"):
+            value = info_from_api.get(boolean_key)
+            if isinstance(value, bool):
+                info_from_api[boolean_key] = str(value).lower()
+
+        social_links = []
+        bio_link = user.get("bioLink")
+        if isinstance(bio_link, dict):
+            link = bio_link.get("link")
+            if link:
+                clean_link = link.replace("\\u002F", "/")
+                social_links.append(f"Link: {clean_link} - {clean_link}")
+
+        return info_from_api, social_links
+    except Exception:
+        # If TikTok changes the endpoint or JSON shape, we silently fall back to the HTML parser.
+        return None, []
+
 def get_user_info(identifier, by_id=False):
     if by_id:
         # URL for user ID
@@ -56,16 +133,27 @@ def get_user_info(identifier, by_id=False):
         for key, pattern in patterns.items():
             match = re.search(pattern, html_content)
             info[key] = match.group(1) if match else f"No {key} found"
-        
+
+        social_links = []
+
+        # If the HTML doesn't embed user data (common for less popular accounts), fall back to the API.
+        if not by_id:
+            unique_id_value = info.get("unique_id", "")
+            user_id_value = info.get("user_id", "")
+            if isinstance(unique_id_value, str) and unique_id_value.startswith("No ") or isinstance(user_id_value, str) and user_id_value.startswith("No "):
+                api_info, api_links = fetch_user_info_via_api(identifier, headers)
+                if api_info:
+                    info.update(api_info)
+                    social_links.extend(api_links)
+
         # Process profile pic URL
         if "profile_pic" in info:
             info['profile_pic'] = info['profile_pic'].replace('\\u002F', '/')
-        
-        # Initialize the list of social links
-        social_links = []
-        
+
         # Get the biography content
         bio = info.get('signature', "")
+        if not isinstance(bio, str):
+            bio = str(bio)
         
         # ============= SOCIAL LINKS EXTRACTION =============
         
